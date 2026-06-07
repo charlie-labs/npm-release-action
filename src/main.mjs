@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { commandShape, CommandError, runCommand } from './commands.mjs';
 import { assertAlignedState, readGitHubState } from './github-state.mjs';
 import { parsePackageJson, validateReleaseMetadata } from './package-metadata.mjs';
@@ -58,8 +59,9 @@ function writeSummary(path, state) {
     `- Release command: \`${state.releaseCommand || '(not run)'}\``,
     `- Result: **${state.result}**`,
   ];
-  if (state.recoveryCommand) {
-    lines.push('', '### Recovery', '', 'npm publication succeeded but GitHub Release creation failed. Run exactly:', '', '```sh', state.recoveryCommand, '```');
+  if (state.recoveryGuidance) {
+    lines.push('', `### ${state.recoveryTitle || 'Recovery'}`, '', state.recoveryGuidance);
+    if (state.recoveryCommand) lines.push('', '```sh', state.recoveryCommand, '```');
   }
   if (state.warning) lines.push('', `> ${state.warning}`);
   appendFileSync(path, `${lines.join('\n')}\n`);
@@ -76,6 +78,8 @@ export function executeRelease(env = process.env) {
     publishCommand: undefined,
     releaseCommand: undefined,
     result: 'failed',
+    recoveryTitle: undefined,
+    recoveryGuidance: undefined,
     recoveryCommand: undefined,
     warning: undefined,
   };
@@ -94,19 +98,19 @@ export function executeRelease(env = process.env) {
 
     const previousPackage = packageAt(predecessor);
     const currentPackage = packageAt(sha);
-    const checkedOutPackage = parsePackageJson(readFileSync('package.json', 'utf8'), 'checked-out root package.json');
     summary.previousVersion = previousPackage.version;
     summary.currentVersion = currentPackage.version;
-
-    if (checkedOutPackage.version !== currentPackage.version) {
-      throw new Error(`Checked-out package.json version ${formatVersion(checkedOutPackage.version)} does not match GITHUB_SHA version ${formatVersion(currentPackage.version)}`);
-    }
 
     if (previousPackage.version === currentPackage.version) {
       summary.classification = 'not evaluated (version unchanged)';
       summary.result = 'success: version unchanged; no release work performed';
       console.log(`Version unchanged (${formatVersion(currentPackage.version)}); skipping metadata validation and all release operations.`);
       return summary;
+    }
+
+    const checkedOutPackage = parsePackageJson(readFileSync('package.json', 'utf8'), 'checked-out root package.json');
+    if (!isDeepStrictEqual(checkedOutPackage, currentPackage)) {
+      throw new Error(`Checked-out root package.json does not exactly match ${sha}:package.json; refusing to run GitHub or npm commands because npm pack and npm publish use the working tree`);
     }
 
     const repository = requiredEnv('GITHUB_REPOSITORY', env);
@@ -147,8 +151,16 @@ export function executeRelease(env = process.env) {
     if (publish.status !== 0) {
       const output = `${publish.stdout}\n${publish.stderr}`;
       if (IMMUTABLE_PATTERNS.some((pattern) => pattern.test(output))) {
-        summary.warning = `npm reports that ${metadata.name}@${metadata.version} is already published or immutable. Do not blindly retry: publication is non-idempotent and this action will not reconcile npm state.`;
-        throw new Error(`${summary.warning}\n${publish.stderr.trim() || publish.stdout.trim()}`);
+        const recovery = commandShape('gh', releaseArgs);
+        summary.recoveryTitle = 'Immutable publication recovery';
+        summary.recoveryGuidance = [
+          `npm reports that ${metadata.name}@${metadata.version} is already published or immutable. Publication may have succeeded previously.`,
+          `An authorized operator must manually verify the exact package ${metadata.name}@${metadata.version} in npm through an authorized path.`,
+          `Do not republish ${metadata.name}@${metadata.version}. Preserve the original GITHUB_SHA ${sha}.`,
+          `Only if npm publication is confirmed and both GitHub artifacts for ${tag} remain absent, execute exactly this recovery command for the original tag and SHA; do not substitute another commit:`,
+        ].join('\n');
+        summary.recoveryCommand = recovery;
+        throw new Error(`${summary.recoveryGuidance}\n${recovery}\n${publish.stderr.trim() || publish.stdout.trim()}`);
       }
       throw new CommandError(summary.publishCommand, publish);
     }
@@ -156,6 +168,8 @@ export function executeRelease(env = process.env) {
     const release = runCommand('gh', releaseArgs, { env, allowFailure: true });
     if (release.status !== 0) {
       const recovery = commandShape('gh', releaseArgs);
+      summary.recoveryTitle = 'Recovery';
+      summary.recoveryGuidance = 'npm publication succeeded but GitHub Release creation failed. After confirming GitHub has no conflicting tag or Release, run exactly:';
       summary.recoveryCommand = recovery;
       throw new Error(`npm publication succeeded, but GitHub Release creation failed. Run this exact recovery command once the GitHub problem is fixed:\n${recovery}\n${release.stderr.trim() || release.stdout.trim()}`);
     }

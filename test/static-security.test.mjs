@@ -46,3 +46,33 @@ test('consumer example is visibly blocked until its bootstrap pin and checks are
   assert.match(example, /id-token: write/);
   assert.match(example, /fetch-depth: 0/);
 });
+
+test('working-tree manifest and immutable recovery contracts are statically guarded', () => {
+  const main = read('src/main.mjs');
+  assert.match(main, /isDeepStrictEqual\(checkedOutPackage, currentPackage\)/);
+  assert.match(main, /npm pack and npm publish use the working tree/);
+  assert.match(main, /Publication may have succeeded previously/);
+  assert.match(main, /manually verify the exact package/);
+  assert.match(main, /Do not republish/);
+  assert.match(main, /Preserve the original GITHUB_SHA/);
+  assert.match(main, /Only if npm publication is confirmed and both GitHub artifacts/);
+});
+
+test('canonical guide defines release PR and managed consumer copy requirements', () => {
+  const guide = read('docs/RELEASING.md');
+  for (const required of [
+    '**Proposed version:**',
+    '**User-facing changes:**',
+    '**SemVer rationale:**',
+    '**Checks and results:**',
+    'For npm releases, follow [RELEASING.md](./RELEASING.md).',
+    '<!-- BEGIN MANAGED CANONICAL NPM RELEASE CONTRACT -->',
+    '<!-- END MANAGED CANONICAL NPM RELEASE CONTRACT -->',
+    '## Repository-specific local appendix',
+    'Changes are canonical-first:',
+  ]) {
+    assert.ok(guide.includes(required), `missing canonical guide requirement: ${required}`);
+  }
+  assert.match(guide, /section must remain identical to the canonical source at the linked SHA/);
+  assert.match(guide, /cannot override, weaken, or provide an alternate path/);
+});

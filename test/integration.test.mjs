@@ -45,7 +45,9 @@ function runScenario(options = {}) {
   const previousPackage = Object.hasOwn(options, 'previousPackage') ? options.previousPackage : { ...VALID, version: '1.2.2' };
   const currentPackage = options.currentPackage || VALID;
   const { cwd, sha } = makeRepo(previousPackage, currentPackage, options);
-  if (options.checkedOutVersion) {
+  if (Object.hasOwn(options, 'checkedOutPackage')) {
+    writeFileSync(join(cwd, 'package.json'), `${JSON.stringify(options.checkedOutPackage, null, 2)}\n`);
+  } else if (options.checkedOutVersion) {
     writeFileSync(join(cwd, 'package.json'), `${JSON.stringify({ ...currentPackage, version: options.checkedOutVersion }, null, 2)}\n`);
   }
   const bin = join(cwd, 'fake-bin');
@@ -95,14 +97,39 @@ function releaseEntries(result) {
   return result.entries.filter((entry) => entry.command === 'gh' && entry.args[0] === 'release');
 }
 
+function ledgerOperations(result) {
+  return result.entries.map((entry) => `${entry.command}:${entry.args[0]}:${entry.args[1] || ''}`);
+}
+
+function assertSummaryFields(result, expected = {}) {
+  for (const label of ['Previous version', 'Current version', 'Classification', 'Tag', 'Target SHA', 'Pack command', 'Publish command', 'Release command', 'Result']) {
+    assert.match(result.summary, new RegExp(`- ${label}:`), `missing summary field ${label}`);
+  }
+  for (const [pattern, description] of expected.patterns || []) {
+    assert.match(result.summary, pattern, description);
+  }
+}
+
+function exactRecoveryCommand(result, version, prerelease = false) {
+  return [
+    'gh', '"release"', '"create"', `"v${version}"`, '"--target"', `"${result.sha}"`, '"--generate-notes"',
+    ...(prerelease ? ['"--prerelease"'] : []),
+  ].join(' ');
+}
+
 test('unchanged version succeeds before metadata validation and commands', () => {
   const invalidButUnchanged = { version: 'not-semver', private: true };
   const result = runScenario({ previousPackage: invalidButUnchanged, currentPackage: invalidButUnchanged });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.entries.length, 0);
   assert.match(result.stdout, /Version unchanged/);
-  assert.match(result.summary, /not evaluated \(version unchanged\)/);
-  assert.match(result.summary, /no release work performed/);
+  assertSummaryFields(result, { patterns: [
+    [/Previous version: `not-semver`/, 'previous unchanged version'],
+    [/Current version: `not-semver`/, 'current unchanged version'],
+    [/not evaluated \(version unchanged\)/, 'unchanged classification'],
+    [/Tag: `\(not evaluated\)`/, 'unchanged tag'],
+    [/no release work performed/, 'unchanged result'],
+  ] });
 });
 
 test('stable release packs, publishes once without a tag flag, then creates release', () => {
@@ -110,31 +137,47 @@ test('stable release packs, publishes once without a tag flag, then creates rele
   assert.equal(result.status, 0, result.stderr);
   assert.equal(npmEntries(result, 'publish').length, 1);
   assert.deepEqual(npmEntries(result, 'publish')[0].args, ['publish', '--registry=https://registry.npmjs.org']);
-  assert.deepEqual(releaseEntries(result)[0].args.slice(0, 3), ['release', 'create', 'v1.2.3']);
-  const order = result.entries.map((entry) => `${entry.command}:${entry.args[0]}:${entry.args[1] || ''}`);
-  assert.deepEqual(order, ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org', 'gh:release:create']);
-  assert.match(result.summary, /Classification: stable/);
-  assert.match(result.summary, /success: published/);
+  assert.deepEqual(releaseEntries(result)[0].args, ['release', 'create', 'v1.2.3', '--target', result.sha, '--generate-notes']);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org', 'gh:release:create']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: stable/, 'stable classification'],
+    [/Tag: `v1\.2\.3`/, 'stable tag'],
+    [new RegExp(`Target SHA: \`${result.sha}\``), 'stable SHA'],
+    [/Pack command: `npm \"pack\" \"--dry-run\"`/, 'stable pack command'],
+    [/Publish command: `npm \"publish\" \"--registry=https:\/\/registry\.npmjs\.org\"`/, 'stable publish command'],
+    [/Release command: `gh \"release\" \"create\"/, 'stable release command'],
+    [/success: published/, 'stable result'],
+  ] });
 });
 
 test('prerelease publishes with next and creates a prerelease', () => {
   const result = runScenario({ currentPackage: { ...VALID, version: '2.0.0-rc.1' } });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(npmEntries(result, 'publish')[0].args, ['publish', '--registry=https://registry.npmjs.org', '--tag', 'next']);
-  assert.equal(releaseEntries(result)[0].args.at(-1), '--prerelease');
-  assert.match(result.summary, /Classification: prerelease/);
+  assert.deepEqual(releaseEntries(result)[0].args, ['release', 'create', 'v2.0.0-rc.1', '--target', result.sha, '--generate-notes', '--prerelease']);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org', 'gh:release:create']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: prerelease/, 'prerelease classification'],
+    [/Publish command: .*\"--tag\" \"next\"/, 'prerelease publish command'],
+    [/Release command: .*\"--prerelease\"/, 'prerelease release command'],
+  ] });
 });
 
 for (const [label, patch, message] of [
+  ['missing name', { name: undefined }, /name must be a non-empty/],
   ['empty name', { name: '' }, /name must be a non-empty/],
+  ['missing version', { version: undefined }, /valid SemVer/],
   ['invalid SemVer', { version: 'v1.2.3' }, /valid SemVer/],
   ['missing repository', { repository: undefined }, /repository must be present/],
+  ['missing publishConfig.access', { publishConfig: {} }, /publishConfig.access/],
   ['invalid access', { publishConfig: { access: 'private' } }, /publishConfig.access/],
   ['private package', { private: true }, /private must not be true/],
 ]) {
   test(`invalid changed metadata fails before GitHub or npm: ${label}`, () => {
     const current = { ...VALID, ...patch };
-    if (patch.repository === undefined) delete current.repository;
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete current[key];
+    }
     const result = runScenario({ currentPackage: current });
     assert.equal(result.status, 1);
     assert.match(result.stderr, message);
@@ -147,7 +190,11 @@ test('aligned lightweight tag and release are a successful npm-free no-op', () =
   assert.equal(result.status, 0, result.stderr);
   assert.equal(npmEntries(result, 'publish').length, 0);
   assert.equal(releaseEntries(result).length, 0);
-  assert.match(result.summary, /already exist; npm not invoked/);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: stable/, 'aligned classification'],
+    [/already exist; npm not invoked/, 'aligned result'],
+  ] });
 });
 
 test('aligned annotated tag and release are supported', () => {
@@ -162,6 +209,7 @@ for (const [label, options, message] of [
   ['only tag', { tagState: 'lightweight', releaseState: 'absent' }, /tag present=true, release present=false/],
   ['only release', { tagState: 'absent', releaseState: 'aligned' }, /tag present=false, release present=true/],
   ['release identity conflict', { tagState: 'lightweight', releaseState: 'identity' }, /release tag identity/],
+  ['release wrong target commit', { tagState: 'lightweight', releaseState: 'wrong-target' }, /release target is/],
   ['prerelease mismatch', { tagState: 'lightweight', releaseState: 'prerelease-mismatch' }, /release prerelease=/],
 ]) {
   test(`${label} fails closed before npm`, () => {
@@ -170,6 +218,11 @@ for (const [label, options, message] of [
     assert.match(result.stderr, message);
     assert.equal(npmEntries(result, 'pack').length, 0);
     assert.equal(npmEntries(result, 'publish').length, 0);
+    assert.equal(releaseEntries(result).length, 0);
+    assertSummaryFields(result, { patterns: [
+      [/Classification: stable/, 'conflict classification'],
+      [/failed: Conflicting GitHub state/, 'conflict result'],
+    ] });
   });
 }
 
@@ -186,6 +239,11 @@ test('pack failure prevents publication and release creation', () => {
   assert.equal(npmEntries(result, 'pack').length, 1);
   assert.equal(npmEntries(result, 'publish').length, 0);
   assert.equal(releaseEntries(result).length, 0);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: stable/, 'pack failure classification'],
+    [/failed: npm \"pack\" \"--dry-run\" failed/, 'pack failure result'],
+  ] });
 });
 
 test('generic publish failure is not retried and prevents release creation', () => {
@@ -193,27 +251,55 @@ test('generic publish failure is not retried and prevents release creation', () 
   assert.equal(result.status, 1);
   assert.equal(npmEntries(result, 'publish').length, 1);
   assert.equal(releaseEntries(result).length, 0);
-  assert.match(result.summary, /failed:/);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: stable/, 'publish failure classification'],
+    [/failed: npm \"publish\"/, 'publish failure result'],
+  ] });
 });
 
-test('immutable existing-version failure warns against blind retry', () => {
-  const result = runScenario({ npmMode: 'immutable' });
-  assert.equal(result.status, 1);
-  assert.equal(npmEntries(result, 'publish').length, 1);
-  assert.equal(releaseEntries(result).length, 0);
-  assert.match(`${result.stderr}\n${result.summary}`, /Do not blindly retry/);
-  assert.match(result.summary, /non-idempotent/);
-});
+for (const [label, version, prerelease] of [
+  ['stable', '1.2.3', false],
+  ['prerelease', '2.0.0-rc.4', true],
+]) {
+  test(`${label} immutable existing-version failure gives complete fail-closed recovery guidance`, () => {
+    const currentPackage = { ...VALID, version };
+    const result = runScenario({ currentPackage, npmMode: 'immutable' });
+    const command = exactRecoveryCommand(result, version, prerelease);
+    const combined = `${result.stderr}\n${result.summary}`;
+    assert.equal(result.status, 1);
+    assert.equal(npmEntries(result, 'publish').length, 1);
+    assert.equal(releaseEntries(result).length, 0);
+    assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org']);
+    assert.match(combined, /Publication may have succeeded previously/);
+    assert.match(combined, new RegExp(`manually verify the exact package ${currentPackage.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@${version.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} in npm through an authorized path`));
+    assert.match(combined, /Do not republish/);
+    assert.match(combined, new RegExp(`Preserve the original GITHUB_SHA ${result.sha}`));
+    assert.match(combined, /Only if npm publication is confirmed and both GitHub artifacts .* remain absent/);
+    assert.ok(result.stderr.includes(command), 'immutable stderr must contain exact recovery command');
+    assert.ok(result.summary.includes(command), 'immutable summary must contain exact recovery command');
+    assertSummaryFields(result, { patterns: [
+      [new RegExp(`Classification: ${prerelease ? 'prerelease' : 'stable'}`), 'immutable classification'],
+      [/### Immutable publication recovery/, 'immutable recovery heading'],
+    ] });
+  });
+}
 
 test('release creation failure prints exact stable recovery command after one publish', () => {
   const result = runScenario({ releaseCreate: 'fail' });
   assert.equal(result.status, 1);
   assert.equal(npmEntries(result, 'publish').length, 1);
   assert.equal(releaseEntries(result).length, 1);
-  const command = `gh "release" "create" "v1.2.3" "--target" "${result.sha}" "--generate-notes"`;
+  const command = exactRecoveryCommand(result, '1.2.3');
   assert.match(result.stderr, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.ok(result.summary.includes(command));
   assert.match(result.summary, /npm publication succeeded/);
+  assert.deepEqual(ledgerOperations(result), ['gh:api:--method', 'gh:api:--method', 'npm:pack:--dry-run', 'npm:publish:--registry=https://registry.npmjs.org', 'gh:release:create']);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: stable/, 'release failure classification'],
+    [/failed: npm publication succeeded/, 'release failure result'],
+    [/### Recovery/, 'release recovery heading'],
+  ] });
 });
 
 test('prerelease recovery command preserves the prerelease flag', () => {
@@ -250,11 +336,33 @@ test('missing predecessor package.json fails clearly', () => {
 });
 
 
-test('checked-out package version must match the package at GITHUB_SHA', () => {
+test('checked-out package version drift fails before GitHub or npm', () => {
   const result = runScenario({ checkedOutVersion: '9.9.9' });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Checked-out package.json version 9.9.9 does not match GITHUB_SHA version 1.2.3/);
+  assert.match(result.stderr, /Checked-out root package.json does not exactly match .*:package.json/);
+  assert.match(result.stderr, /npm pack and npm publish use the working tree/);
   assert.equal(result.entries.length, 0);
+});
+
+test('same-version full working-tree manifest drift fails before GitHub or npm', () => {
+  const checkedOutPackage = {
+    ...VALID,
+    name: '@attacker/different',
+    repository: 'https://github.com/attacker/different',
+    publishConfig: { access: 'restricted' },
+    private: true,
+    files: ['unexpected.js'],
+    scripts: { prepublishOnly: 'node unexpected.js' },
+  };
+  const result = runScenario({ checkedOutPackage });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Checked-out root package.json does not exactly match .*:package.json/);
+  assert.equal(result.entries.length, 0);
+  assertSummaryFields(result, { patterns: [
+    [/Classification: not evaluated/, 'manifest drift classification'],
+    [/Tag: `\(not evaluated\)`/, 'manifest drift tag'],
+    [/failed: Checked-out root package.json does not exactly match/, 'manifest drift result'],
+  ] });
 });
 
 test('checked-out HEAD must equal GITHUB_SHA', () => {

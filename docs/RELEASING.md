@@ -28,6 +28,13 @@ A release PR must:
 7. State whether the result is stable (`latest`) or prerelease (`next`).
 8. Include the repository's normal install, lint, typecheck, test, build, and package-content checks.
 
+The release PR body must include this explicit checklist:
+
+- **Proposed version:** the exact package version that will be present in the merged root `package.json`.
+- **User-facing changes:** a concrete summary of behavior, API, compatibility, or package-content changes visible to consumers.
+- **SemVer rationale:** why those changes require this exact patch, minor, major, or prerelease increment.
+- **Checks and results:** each install, lint, typecheck, test, build, and `npm pack --dry-run` check performed, with its result.
+
 The release PR must not publish. Publication happens only from the reviewed consumer workflow after merge.
 
 ## 3. Inspect the package locally
@@ -148,22 +155,46 @@ For initial bootstrap, merge and review the shared action implementation first, 
 
 ## 9. Managed consumer guide copies
 
-If a consumer keeps a root `RELEASING.md`, treat it as a managed copy of this guide. Its header must link to the canonical file at the exact shared-action source SHA, for example:
+A consumer root `RELEASING.md` must have two explicitly separated parts:
+
+1. a **managed canonical section** copied from this guide; and
+2. an optional **repository-specific local appendix**.
+
+Use these exact boundary comments around the managed section:
 
 ```md
-Managed copy of https://github.com/charlie-labs/npm-release-action/blob/<40-character-source-sha>/docs/RELEASING.md
+<!-- BEGIN MANAGED CANONICAL NPM RELEASE CONTRACT -->
+Managed canonical source: https://github.com/charlie-labs/npm-release-action/blob/<40-character-source-sha>/docs/RELEASING.md
+
+<canonical release contract copied without modification>
+<!-- END MANAGED CANONICAL NPM RELEASE CONTRACT -->
 ```
 
-A consumer's root `AGENTS.md` must point maintainers and automation to that local `RELEASING.md` and state that release workflow/pinning changes must remain synchronized with the canonical source.
+The exact-source link must use the reviewed 40-character shared-action source SHA. Everything between the boundary comments, including the source link and canonical contract text, is managed content. Other than replacing the source SHA during an intentional synchronization, that section must remain identical to the canonical source at the linked SHA. Consumer repositories must not edit, weaken, omit, or override rules inside the managed section.
 
-When this guide or the shared action changes, the fleet rollout PR must update, together:
+A consumer root `AGENTS.md` must include this exact sentence:
 
-- the consumer's full-SHA action pin;
-- the root `RELEASING.md` managed copy and exact-source link;
-- the `AGENTS.md` pointer if missing or stale;
-- repository-specific release workflow details.
+```md
+For npm releases, follow [RELEASING.md](./RELEASING.md).
+```
 
-Repository-specific additions must be clearly labeled and must not weaken the canonical security rules.
+Repository-specific instructions belong only after the managed section under this exact heading:
+
+```md
+## Repository-specific local appendix
+```
+
+The local appendix may document repository-owned checks, paths, owners, or monitoring details. It cannot override, weaken, or provide an alternate path around the managed canonical contract. In a conflict, the managed canonical section controls.
+
+Changes are canonical-first:
+
+1. Change and review `docs/RELEASING.md` in `charlie-labs/npm-release-action` first.
+2. Land the canonical change and record its new exact 40-character source SHA.
+3. Open reviewed consumer PRs that synchronize the managed canonical section from that exact source SHA without modification.
+4. In the same consumer PR, update the exact-source link, the full-SHA action pin when applicable, and the exact `AGENTS.md` pointer if missing.
+5. Keep repository-specific content in the local appendix and review it separately to ensure it does not override the canonical contract.
+
+A consumer synchronization PR must show the old and new canonical source SHAs and confirm the managed section is identical to the new source. Never change consumer copies first and back-port them later.
 
 ---
 

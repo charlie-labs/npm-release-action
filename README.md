@@ -17,7 +17,7 @@ The action is intentionally narrow: it compares the root `package.json` version 
 
 **This action owns:**
 
-- confirming checked-out `HEAD` and root package version match `GITHUB_SHA`;
+- confirming checked-out `HEAD` matches `GITHUB_SHA` and, for a changed committed version, the complete parsed working-tree `package.json` exactly matches the reviewed manifest at `GITHUB_SHA`;
 - comparing the current and predecessor versions;
 - validating changed release metadata;
 - checking GitHub tag and Release state before npm is invoked;
@@ -76,7 +76,7 @@ Annotated and lightweight tags are resolved to their commit. GitHub API errors a
 
 - Pack failure: no publish and no Release.
 - Publish failure: no Release and no automatic retry.
-- Already-published/immutable-version response: fail with a warning not to retry blindly.
+- Already-published/immutable-version response: fail closed, require authorized manual verification of the exact package/version, prohibit republishing, preserve the original SHA, and print the conditional exact GitHub Release recovery command.
 - Release creation failure after npm success: print an exact copyable `gh release create` recovery command.
 
 Logs and `GITHUB_STEP_SUMMARY` record the previous/current versions, classification, command shapes, tag, target SHA, result, and recovery instructions where relevant. Commands are executed without shell interpolation.
