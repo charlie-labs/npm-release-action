@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+
+appendFileSync(process.env.COMMAND_LEDGER, `${JSON.stringify({
+  command: 'npm',
+  args: process.argv.slice(2),
+  npmTokenPresent: Boolean(process.env.NPM_TOKEN),
+  nodeAuthTokenPresent: Boolean(process.env.NODE_AUTH_TOKEN),
+  userconfig: process.env.NPM_CONFIG_USERCONFIG,
+  oidcRequestUrlPresent: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_URL),
+  oidcRequestTokenPresent: Boolean(process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN),
+})}\n`);
+
+const operation = process.argv[2];
+const mode = process.env.FAKE_NPM_MODE || 'success';
+if (operation === 'pack' && mode === 'pack-fail') {
+  console.error('simulated pack failure');
+  process.exit(1);
+}
+if (operation === 'publish' && mode === 'publish-fail') {
+  console.error('npm error code E500 simulated registry failure');
+  process.exit(1);
+}
+if (operation === 'publish' && mode === 'immutable') {
+  console.error('npm error code E403 You cannot publish over the previously published versions: 1.2.3');
+  process.exit(1);
+}
+console.log(`simulated npm ${operation}`);
