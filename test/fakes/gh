@@ -1,0 +1,51 @@
+#!/usr/bin/env node
+import { appendFileSync } from 'node:fs';
+
+const args = process.argv.slice(2);
+appendFileSync(process.env.COMMAND_LEDGER, `${JSON.stringify({ command: 'gh', args })}\n`);
+
+function response(status, body = {}) {
+  const serialized = JSON.stringify(body);
+  const target = status >= 400 ? process.stderr : process.stdout;
+  target.write(`HTTP/2 ${status}\ncontent-type: application/json\n\n${serialized}\n`);
+  process.exit(status >= 400 ? 1 : 0);
+}
+
+if (args[0] === 'api') {
+  const endpoint = args.at(-1);
+  if (process.env.FAKE_GH_API_FAILURE === '1') response(500, { message: 'simulated API outage' });
+
+  if (endpoint.includes('/git/ref/tags/')) {
+    const state = process.env.FAKE_GH_TAG || 'absent';
+    if (state === 'absent') response(404, { message: 'Not Found' });
+    if (state === 'annotated') response(200, { object: { type: 'tag', sha: 'annotated-object' } });
+    response(200, { object: { type: 'commit', sha: state === 'wrong' ? '0'.repeat(40) : process.env.EXPECTED_SHA } });
+  }
+  if (endpoint.includes('/git/tags/')) {
+    response(200, { object: { type: 'commit', sha: process.env.EXPECTED_SHA } });
+  }
+  if (endpoint.includes('/releases/tags/')) {
+    const state = process.env.FAKE_GH_RELEASE || 'absent';
+    if (state === 'absent') response(404, { message: 'Not Found' });
+    const expectedPrerelease = process.env.EXPECTED_PRERELEASE === 'true';
+    response(200, {
+      tag_name: state === 'identity' ? 'v9.9.9' : process.env.EXPECTED_TAG,
+      target_commitish: state === 'wrong-target' ? '1'.repeat(40) : process.env.EXPECTED_SHA,
+      prerelease: state === 'prerelease-mismatch' ? !expectedPrerelease : expectedPrerelease,
+      draft: state === 'draft',
+    });
+  }
+  response(500, { message: `unexpected endpoint ${endpoint}` });
+}
+
+if (args[0] === 'release' && args[1] === 'create') {
+  if (process.env.FAKE_RELEASE_CREATE === 'fail') {
+    console.error('simulated release creation failure');
+    process.exit(1);
+  }
+  console.log('simulated release created');
+  process.exit(0);
+}
+
+console.error(`unexpected gh invocation: ${args.join(' ')}`);
+process.exit(2);

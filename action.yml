@@ -1,0 +1,14 @@
+name: Canonical npm release
+description: Publish a changed root package version through npm Trusted Publishing and create its matching GitHub Release.
+author: Charlie Labs
+branding:
+  icon: package
+  color: blue
+runs:
+  using: composite
+  steps:
+    - name: Publish changed package version
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: node "${{ github.action_path }}/src/main.mjs"

@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "CI security guard blocked an unexpected real gh invocation" >&2
+exit 98
